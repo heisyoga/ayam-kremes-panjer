@@ -1,0 +1,38 @@
+# Dipakai di server AWS (EC2): /opt/ayam-kremes-panjer/docker-compose.yml
+# Disalin otomatis oleh GitHub Actions. Nilai variabel dari file .env di folder yang sama.
+services:
+  app:
+    image: ${APP_IMAGE:?isi APP_IMAGE di .env}:${APP_TAG:-latest}
+    restart: unless-stopped
+    env_file: .env
+    expose:
+      - "8080"
+    volumes:
+      - app-storage:/var/www/html/storage
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - app
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      DOMAIN: ${DOMAIN:?isi DOMAIN di .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+volumes:
+  app-storage:
+  caddy-data:
+  caddy-config:

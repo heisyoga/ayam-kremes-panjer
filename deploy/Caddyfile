@@ -1,0 +1,10 @@
+# HTTPS otomatis (Let's Encrypt) untuk domain di variabel DOMAIN.
+{$DOMAIN} {
+	encode zstd gzip
+	reverse_proxy app:8080
+}
+
+# www.domain → domain utama
+www.{$DOMAIN} {
+	redir https://{$DOMAIN}{uri} permanent
+}
