@@ -221,5 +221,6 @@ A complete step-by-step guide, from provisioning EC2 and aaPanel to rolling back
 
 ## See Also
 
-- [DEPLOY.md](DEPLOY.md) — Guide to deploying on AWS EC2 (aaPanel) with GitHub Actions (Indonesian).
+- [DEPLOY.en.md](DEPLOY.en.md) — Guide to deploying on AWS EC2 (aaPanel) with GitHub Actions.
+- [DEPLOY.md](DEPLOY.md) — Versi Bahasa Indonesia dari panduan deploy.
 - [README.md](README.md) — Versi Bahasa Indonesia dari dokumen ini.

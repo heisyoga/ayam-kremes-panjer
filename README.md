@@ -222,4 +222,5 @@ Panduan lengkap langkah demi langkah, mulai dari menyiapkan EC2 dan aaPanel hing
 ## Lihat juga
 
 - [DEPLOY.md](DEPLOY.md) — Panduan deploy ke AWS EC2 (aaPanel) melalui GitHub Actions.
+- [DEPLOY.en.md](DEPLOY.en.md) — English version of the deployment guide.
 - [README.en.md](README.en.md) — English version of this document.
