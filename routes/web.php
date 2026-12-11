@@ -10,7 +10,7 @@ Route::get('/', HomeController::class)->name('home');
 // Proxy AI Chat (PRD §5.2). Diletakkan di web.php agar memakai CSRF + session,
 // tanpa perlu `php artisan install:api`. Path tetap /api/chat.
 Route::post('/api/chat', ChatController::class)
-    ->middleware('throttle:20,1')
+    ->middleware('throttle:kremesbot') // per pengunjung + per IP, lihat AppServiceProvider
     ->name('api.chat');
 
 // Halaman detail (sementara placeholder "segera hadir").

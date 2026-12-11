@@ -9,6 +9,9 @@ return [
     'fallback_model' => env('AI_FALLBACK_MODEL', 'MiniMax-M3-Vengetic'),
     // Batas akun penyedia 35 permintaan/menit → batas global situs di bawahnya; sisanya dijawab data lokal.
     'global_per_minute' => (int) env('AI_GLOBAL_PER_MINUTE', 30),
+    // Batas per pengunjung (sesi browser) dan per IP (longgar, untuk Wi-Fi bersama).
+    'per_visitor_per_minute' => (int) env('AI_PER_VISITOR_PER_MINUTE', 20),
+    'per_ip_per_minute' => (int) env('AI_PER_IP_PER_MINUTE', 60),
 
     // Konteks model ±128k token; output maks 8.192 token.
     'context_window' => (int) env('AI_CONTEXT_WINDOW', 128000),

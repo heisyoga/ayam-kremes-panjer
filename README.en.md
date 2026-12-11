@@ -7,7 +7,7 @@ The official landing page for Ayam Kremes Panjer: the menu, five branches across
 ![Laravel 13](https://img.shields.io/badge/Laravel-13-FF2D20?logo=laravel&logoColor=white)
 ![PHP 8.3+](https://img.shields.io/badge/PHP-8.3%2B-777BB4?logo=php&logoColor=white)
 ![Tailwind CSS 4](https://img.shields.io/badge/Tailwind_CSS-4-06B6D4?logo=tailwindcss&logoColor=white)
-![Docker](https://img.shields.io/badge/Docker-ready-2496ED?logo=docker&logoColor=white)
+![Deploy AWS EC2](https://img.shields.io/badge/Deploy-AWS_EC2-FF9900?logo=amazonwebservices&logoColor=white)
 
 ---
 
@@ -23,7 +23,7 @@ The site uses no database. All content comes from a single file, `resources/data
 | **Branches** | 5 branches with opening hours (WITA) and automatic open/closed status. |
 | **Ordering** | GrabFood and GoFood links for each branch, plus a cart simulation for price estimates. |
 | **KremesBot** | Guarded AI chat that falls back to local data when AI is unavailable. |
-| **Deployment** | A Docker image built by GitHub Actions and shipped to AWS EC2 on every push to `main`. |
+| **Deployment** | GitHub Actions builds the assets and ships each release to an AWS EC2 server running aaPanel on every push to `main`. |
 
 ---
 
@@ -33,7 +33,6 @@ The site uses no database. All content comes from a single file, `resources/data
 
 - PHP 8.3 or later, with Composer
 - Node.js 22 or later, with npm
-- Docker Desktop (optional, to run the production image)
 
 ### Run Locally
 
@@ -55,14 +54,6 @@ Start these two processes in separate terminals, then open http://localhost:8000
 npm run dev           # terminal 1: Vite assets with hot reload
 php artisan serve     # terminal 2: application server
 ```
-
-### Run with Docker
-
-```bash
-docker compose up --build
-```
-
-Open http://localhost:8080. This runs the same image as production: Nginx and PHP-FPM 8.4 with prebuilt assets.
 
 ---
 
@@ -132,6 +123,8 @@ KremesBot connects to an OpenAI-compatible endpoint. All settings are read from 
 | `AI_MODEL_NAME` | Primary model. |
 | `AI_FALLBACK_MODEL` | Backup model used when the primary model fails (optional). |
 | `AI_GLOBAL_PER_MINUTE` | Site-wide request limit per minute. |
+| `AI_PER_VISITOR_PER_MINUTE` | Per-visitor request limit per minute (browser session). |
+| `AI_PER_IP_PER_MINUTE` | Per-IP request limit per minute (generous, for shared Wi-Fi). |
 
 After changing these values, run `php artisan config:clear`.
 
@@ -144,7 +137,7 @@ The system prompt is built from `kremes.json` on every request and includes stor
 - **Safety** — Refuses attempts to override its rules, change persona, or reveal the prompt. Accepts neither orders nor personal data.
 - **Input** — Drops client-supplied `system` messages, strips control characters, and limits messages to 1,000 characters and history to 12 messages.
 - **Output** — Removes `<think>` blocks and links outside official domains, and caps reply length.
-- **Rate limits** — 20 requests per minute per IP, plus a site-wide limit of 30 per minute.
+- **Rate limits** — 20 requests per minute per visitor (browser session), 60 per minute per IP, plus a site-wide limit of 30 per minute.
 
 > [!NOTE]
 > When AI is not configured, rate-limited, or failing, KremesBot answers from local data automatically.
@@ -184,19 +177,22 @@ Animations are built with [Motion](https://motion.dev) (`animate`, `inView`, `sc
 #### Architecture
 
 ```
-git push ──▶ GitHub Actions ──build──▶ GHCR
-                    └──SSH──▶ AWS EC2: docker compose pull && up
-                              Caddy (automatic HTTPS) ──▶ Nginx + PHP-FPM
+git push ──▶ GitHub Actions: composer install + npm run build
+                    └──SSH──▶ AWS EC2 (aaPanel)
+                              releases/<time>-<commit>  →  "current" symlink
+                              →  PHP-FPM reload  →  /up health check  →  rollback on failure
+              Visitors ──▶ aaPanel Nginx (SSL) ──▶ PHP 8.4 ──▶ current/public
 ```
+
+Each release is prepared in its own folder and switched over at once, so there is no downtime. The server needs neither Composer nor Node, because everything is built in GitHub Actions.
 
 | File | Purpose |
 | --- | --- |
-| `Dockerfile` | Multi-stage production image: Composer dependencies, Vite asset build, then an Nginx + PHP-FPM 8.4 runtime on port 8080 with a `/up` health check. |
-| `docker/` | Nginx, PHP, and supervisord configuration, plus `entrypoint.sh`. |
-| `deploy/` | Server Compose file and Caddyfile, plus an example production `.env`. |
-| `.github/workflows/deploy.yml` | Builds the image to GHCR, then deploys to EC2 over SSH. |
+| `.github/workflows/deploy.yml` | Installs production dependencies, builds the Vite assets, then ships the release to the server over SSH. |
+| `deploy/aapanel-deploy.sh` | Runs on the server: extracts the release, caches Laravel, switches the `current` symlink, reloads PHP-FPM, checks health, and rolls back if needed. |
+| `deploy/.env.production.example` | Example production `.env` for `shared/.env` on the server. |
 
-A complete step-by-step guide, from provisioning EC2 to rolling back, is in **[DEPLOY.md](DEPLOY.md)** (Indonesian).
+A complete step-by-step guide, from provisioning EC2 and aaPanel to rolling back, is in **[DEPLOY.md](DEPLOY.md)** (Indonesian).
 
 ---
 
@@ -225,5 +221,5 @@ A complete step-by-step guide, from provisioning EC2 to rolling back, is in **[D
 
 ## See Also
 
-- [DEPLOY.md](DEPLOY.md) — Guide to deploying on AWS with GitHub Actions and Docker (Indonesian).
+- [DEPLOY.md](DEPLOY.md) — Guide to deploying on AWS EC2 (aaPanel) with GitHub Actions (Indonesian).
 - [README.md](README.md) — Versi Bahasa Indonesia dari dokumen ini.

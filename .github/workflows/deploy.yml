@@ -1,4 +1,4 @@
-name: Build & Deploy
+name: Build & Deploy (aaPanel)
 
 on:
   push:
@@ -11,80 +11,66 @@ concurrency:
 
 permissions:
   contents: read
-  packages: write
-
-env:
-  APP_DIR: /opt/ayam-kremes-panjer
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
-    outputs:
-      image: ${{ steps.meta.outputs.image }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Nama image (huruf kecil)
-        id: meta
-        run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
-
-      - uses: docker/setup-buildx-action@v3
-
-      - uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build & push
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          push: true
-          platforms: linux/amd64
-          tags: |
-            ${{ steps.meta.outputs.image }}:latest
-            ${{ steps.meta.outputs.image }}:${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
   deploy:
-    needs: build
     runs-on: ubuntu-latest
     environment: production
+    env:
+      # Atur di: Settings → Environments → production → Variables (opsional, ada nilai default)
+      APP_DIR: ${{ vars.APP_DIR || '/www/wwwroot/ayamkremespanjer.com' }}
+      PHP_BIN: ${{ vars.PHP_BIN || '/www/server/php/84/bin/php' }}
+      PHP_FPM_RELOAD: ${{ vars.PHP_FPM_RELOAD || '/etc/init.d/php-fpm-84 reload' }}
+      DOMAIN: ${{ vars.DOMAIN }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Salin konfigurasi server (compose + Caddyfile)
-        uses: appleboy/scp-action@v0.1.7
+      - name: PHP 8.4 + Composer
+        uses: shivammathur/setup-php@v2
         with:
-          host: ${{ secrets.EC2_HOST }}
-          username: ${{ secrets.EC2_USER }}
-          key: ${{ secrets.EC2_SSH_KEY }}
-          source: "deploy/docker-compose.yml,deploy/Caddyfile"
-          target: ${{ env.APP_DIR }}
-          strip_components: 1
+          php-version: '8.4'
+          extensions: mbstring, fileinfo, opcache
+          tools: composer:v2
+          coverage: none
 
-      - name: Tarik image baru & jalankan ulang
-        uses: appleboy/ssh-action@v1.2.0
-        env:
-          IMAGE: ${{ needs.build.outputs.image }}
-          TAG: ${{ github.sha }}
-          GHCR_USER: ${{ github.actor }}
-          GHCR_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
+      - name: Dependensi PHP (produksi)
+        run: composer install --no-dev --prefer-dist --optimize-autoloader --no-interaction --no-progress
+
+      - name: Node 22
+        uses: actions/setup-node@v4
         with:
-          host: ${{ secrets.EC2_HOST }}
-          username: ${{ secrets.EC2_USER }}
-          key: ${{ secrets.EC2_SSH_KEY }}
-          envs: IMAGE,TAG,GHCR_USER,GHCR_TOKEN,APP_DIR
-          script: |
-            set -e
-            cd "$APP_DIR"
-            if [ -n "$GHCR_TOKEN" ]; then echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin; fi
-            export APP_IMAGE="$IMAGE" APP_TAG="$TAG"
-            docker compose pull app
-            docker compose up -d --remove-orphans
-            docker image prune -f
-            sleep 15
-            docker compose ps
-            docker compose exec -T app curl -fsS http://127.0.0.1:8080/up > /dev/null && echo "✅ Deploy sukses: $TAG"
+          node-version: '22'
+          cache: npm
+
+      - name: Build aset (Vite + Tailwind + Motion)
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - name: Paket rilis
+        run: |
+          tar -czf "$RUNNER_TEMP/release.tgz" \
+            --exclude=./.git --exclude=./.github --exclude=./node_modules --exclude=./tests \
+            --exclude=./tools --exclude=./storage --exclude='./.env' --exclude='./.env.*' \
+            --exclude=./public/hot --exclude=./deploy/.env.production.example \
+            .
+          ls -lh "$RUNNER_TEMP/release.tgz"
+
+      - name: Siapkan SSH
+        env:
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_PORT: ${{ secrets.SSH_PORT || '22' }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$SSH_PORT" -H "$SSH_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+          printf 'Host server\n  HostName %s\n  Port %s\n  User %s\n  IdentityFile ~/.ssh/deploy_key\n  IdentitiesOnly yes\n  ServerAliveInterval 30\n' \
+            "$SSH_HOST" "$SSH_PORT" "${{ secrets.SSH_USER }}" > ~/.ssh/config
+
+      - name: Kirim & aktifkan rilis
+        run: |
+          ssh server 'mkdir -p ~/akp-deploy'
+          scp "$RUNNER_TEMP/release.tgz" deploy/aapanel-deploy.sh server:~/akp-deploy/
+          ssh server "sudo env APP_DIR='$APP_DIR' PHP_BIN='$PHP_BIN' PHP_FPM_RELOAD='$PHP_FPM_RELOAD' DOMAIN='$DOMAIN' \
+            bash ~/akp-deploy/aapanel-deploy.sh ~/akp-deploy/release.tgz '${{ github.sha }}'"

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Membuat project Laravel 13 lengkap dari folder overlay ini — hanya butuh Docker.
+# Membuat project Laravel 13 lengkap dari folder overlay ini — hanya butuh Docker DI LAPTOP
+# (Docker hanya untuk menyiapkan project; server aaPanel tidak memakai Docker).
 # Pemakaian:  bash tools/init-project.sh ../ayam-kremes-panjer
 set -euo pipefail
 
@@ -22,21 +23,14 @@ docker run --rm -u "$UIDGID" -e COMPOSER_HOME=/tmp/composer \
 echo "2/5  Menimpa dengan file Ayam Kremes Panjer"
 ( cd "$OVERLAY" && tar --exclude='./.gitignore' --exclude='./.env.ai' -cf - . ) | ( cd "$TARGET" && tar -xf - )
 # Gabungkan .gitignore (jangan timpa milik Laravel yang mengabaikan vendor/ & node_modules/)
-{ echo ""; echo "# Ayam Kremes Panjer"; echo ".env.ai"; echo "/deploy/.env"; } >> "$TARGET/.gitignore"
+{ echo ""; echo "# Ayam Kremes Panjer"; echo ".env.ai"; } >> "$TARGET/.gitignore"
 # Simpan .env.ai (berisi API key) di luar repo-commit; sudah di-.gitignore
 [ -f "$OVERLAY/.env.ai" ] && cp "$OVERLAY/.env.ai" "$TARGET/.env.ai"
 
-echo "3/5  Mengatur Laravel untuk produksi di belakang reverse proxy (HTTPS)"
+echo "3/5  Mengatur .env (session/cache: file, bahasa: id)"
 docker run --rm -u "$UIDGID" -v "$TARGET":/app -w /app php:8.4-cli-alpine php -r '
-$f = "bootstrap/app.php"; $s = file_get_contents($f);
-if (!str_contains($s, "trustProxies")) {
-  $n = preg_replace("/->withMiddleware\(function \(Middleware \\\$middleware\)(: void)? \{\s*\/\/\s*\}/",
-    "->withMiddleware(function (Middleware \$middleware)\$1 {\n        // Di belakang Caddy/AWS: percayai header X-Forwarded-* agar URL & cookie memakai https.\n        \$middleware->trustProxies(at: \"*\");\n    }", $s, 1, $c);
-  if ($c) { file_put_contents($f, $n); echo "   trustProxies ditambahkan\n"; }
-  else { fwrite(STDERR, "   PERINGATAN: tambahkan manual \$middleware->trustProxies(at: \"*\"); di bootstrap/app.php\n"); }
-}
 $e = ".env"; $v = file_get_contents($e);
-foreach (["SESSION_DRIVER" => "file", "CACHE_STORE" => "file", "QUEUE_CONNECTION" => "sync", "APP_LOCALE" => "id", "APP_TIMEZONE" => "Asia/Makassar"] as $k => $val) {
+foreach (["SESSION_DRIVER" => "file", "CACHE_STORE" => "file", "QUEUE_CONNECTION" => "sync", "APP_LOCALE" => "id"] as $k => $val) {
   $v = preg_match("/^$k=.*/m", $v) ? preg_replace("/^$k=.*/m", "$k=$val", $v) : $v . "\n$k=$val";
 }
 file_put_contents($e, $v);'
@@ -47,7 +41,7 @@ docker run --rm -u "$UIDGID" -e HOME=/tmp -v "$TARGET":/app -w /app node:22-alpi
   sh -c "npm install --no-audit --no-fund && npm install motion --no-audit --no-fund && npm run build"
 
 echo "5/5  Inisialisasi git"
-( cd "$TARGET" && git init -q -b main && git add -A && git commit -qm "Ayam Kremes Panjer: landing page + Docker + deploy AWS" ) \
+( cd "$TARGET" && git init -q -b main && git add -A && git commit -qm "Ayam Kremes Panjer: landing page + deploy aaPanel" ) \
   || echo "   (lewati: git belum dikonfigurasi; jalankan git init/commit manual)"
 
 cat <<MSG
@@ -55,6 +49,6 @@ cat <<MSG
 Selesai ✅  Project lengkap ada di: $TARGET
 Langkah berikutnya (lihat DEPLOY.md):
   cd "$TARGET"
-  # isi AI_API_KEY di .env (atau salin isi .env.ai), lalu uji lokal:
-  docker compose up --build        # buka http://localhost:8080
+  git remote add origin https://github.com/USERNAME/ayam-kremes-panjer.git
+  git push -u origin main
 MSG

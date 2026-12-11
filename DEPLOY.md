@@ -1,128 +1,178 @@
-# Deploy Ayam Kremes Panjer: GitHub + Docker → AWS
+# Deploy Ayam Kremes Panjer: GitHub Actions → AWS EC2 (aaPanel, tanpa Docker)
 
 Alurnya:
 
 ```
-Laptop ──git push──▶ GitHub ──Actions: build image──▶ GHCR (registry GitHub)
-                                   └─SSH──▶ AWS EC2: docker compose pull + up
-                                             (Caddy: HTTPS otomatis → app: Nginx + PHP-FPM)
+Laptop ──git push──▶ GitHub Actions
+                       1. composer install --no-dev  +  npm run build   (di server GitHub)
+                       2. kirim paket rilis lewat SSH
+                       3. deploy/aapanel-deploy.sh di EC2:
+                          releases/<waktu>-<commit>  →  cache Laravel  →  symlink "current"
+                          →  reload PHP-FPM  →  cek /up  →  (gagal? rollback otomatis)
+Pengunjung ──https──▶ Nginx aaPanel (SSL Let's Encrypt) ──▶ PHP 8.4 ──▶ /current/public
 ```
 
-- **1 server EC2** dengan Docker Compose: murah dan sederhana untuk satu website restoran. Website tidak memakai database (data di `resources/data/kremes.json`).
-- **Caddy** mengurus HTTPS (sertifikat Let's Encrypt otomatis & perpanjangan).
-- **GitHub Actions**: setiap `git push` ke `main` → image dibangun → server memperbarui diri sendiri.
+- **aaPanel** mengurus Nginx, PHP, domain, dan SSL lewat tampilan web.
+- **Server tidak butuh Composer/Node**: semua dibangun di GitHub. Server hanya menerima hasil jadi.
+- **Tanpa downtime**: rilis baru disiapkan di folder terpisah lalu diaktifkan sekaligus. Jika cek kesehatan gagal, otomatis kembali ke rilis sebelumnya.
+- Website tidak memakai database (data di `resources/data/kremes.json`), jadi MySQL tidak perlu dipasang.
 
-Yang dibutuhkan: akun **GitHub**, akun **AWS**, **domain** (mis. `ayamkremespanjer.com`) yang DNS-nya bisa diatur, dan di laptop: **Git** + **Docker Desktop**. (Windows: jalankan perintah di **WSL** atau **Git Bash**.)
+Yang dibutuhkan: akun **GitHub**, akun **AWS**, **domain** yang DNS-nya bisa diatur, dan di laptop: **Git** (+ **Docker Desktop** hanya untuk Langkah 1). Windows: jalankan perintah di **WSL** atau **Git Bash**.
+
+Contoh di panduan ini memakai domain `ayamkremespanjer.com`. Ganti dengan domainmu.
 
 ---
 
-## Langkah 1: Buat project Laravel lengkap (sekali saja)
+## Langkah 1: Buat project Laravel lengkap & simpan di GitHub (sekali saja)
 
-Folder hasil zip ini masih berupa *overlay* (file khusus Ayam Kremes Panjer). Script berikut membuat project Laravel 13 lengkap + menggabungkan file ini, **cukup dengan Docker**:
-
-```bash
-unzip ayam-kremes-panjer-laravel.zip -d akp-overlay
-bash akp-overlay/tools/init-project.sh ./ayam-kremes-panjer
-cd ayam-kremes-panjer
-```
-
-Script ini: membuat Laravel 13, menimpa dengan file website, menggabungkan `.gitignore`, mengaktifkan *trusted proxies* (agar HTTPS benar di belakang Caddy), mengubah session/cache ke `file`, memasang `motion` + build aset uji, lalu `git commit` pertama.
-
-## Langkah 2: Uji di laptop
-
-```bash
-# isi kunci AI di .env (salin baris AI_* dari .env.ai bila belum ada)
-docker compose up --build
-```
-
-Buka **http://localhost:8080**. Cek: menu, peta, chat KremesBot. Hentikan dengan `Ctrl+C`.
-
-## Langkah 3: Simpan ke GitHub
-
-1. Di github.com → **New repository** → nama mis. `ayam-kremes-panjer` → **Private** → *Create* (tanpa README).
-2. Di laptop:
+1. Buat project lengkap dari zip (Docker di laptop hanya dipakai untuk langkah ini):
+   ```bash
+   unzip ayam-kremes-panjer-laravel.zip -d akp-overlay
+   bash akp-overlay/tools/init-project.sh ./ayam-kremes-panjer
+   cd ayam-kremes-panjer
+   ```
+   *Sudah punya PHP 8.4 + Composer + Node di laptop?* Bisa juga manual, lihat bagian "Manual" di README.
+2. Di github.com → **New repository** → nama `ayam-kremes-panjer` → **Private** → *Create* (tanpa README).
+3. Push:
    ```bash
    git remote add origin https://github.com/USERNAME/ayam-kremes-panjer.git
    git push -u origin main
    ```
-3. Pastikan file rahasia **tidak** ikut: di GitHub tidak boleh ada `.env` atau `.env.ai`.
+4. Pastikan di GitHub **tidak ada** file `.env` atau `.env.ai`.
 
-> Push pertama ini akan menjalankan workflow **Build & Deploy**: job *build* berhasil, job *deploy* gagal karena server belum ada. Itu normal; lanjutkan ke langkah 4.
+> Push ini memicu workflow **Build & Deploy (aaPanel)**. Hasilnya gagal di langkah SSH karena server belum ada. Itu normal.
 
-## Langkah 4: Siapkan server AWS EC2
+## Langkah 2: Buat server EC2
 
-1. Masuk **AWS Console** → pilih region terdekat dengan pengunjung, mis. **Asia Pacific (Jakarta) `ap-southeast-3`** atau **Singapore `ap-southeast-1`**.
+1. **AWS Console** → pilih region dekat pengunjung, mis. **Asia Pacific (Jakarta) `ap-southeast-3`** atau **Singapore `ap-southeast-1`**.
 2. **EC2 → Launch instance**:
    - Name: `ayam-kremes-panjer`
-   - AMI: **Ubuntu Server 24.04 LTS (x86_64)**
-   - Instance type: **t3.small** (2 GB RAM). (Image dibangun untuk `amd64`; jangan pilih tipe ARM/Graviton seperti t4g.)
-   - Key pair: **Create new key pair** → `akp-deploy` → tipe ED25519, format `.pem` → simpan baik-baik.
-   - Network settings → Security group baru, izinkan:
-     - **SSH (22)**: *My IP* saja
-     - **HTTP (80)**: Anywhere
-     - **HTTPS (443)**: Anywhere
-   - Storage: **20 GB gp3**.
-   - **Launch**.
-3. **Elastic IP**: EC2 → Elastic IPs → *Allocate* → *Associate* ke instance tadi. Catat IP-nya (mis. `13.250.10.20`). IP ini tetap walau server di-restart.
-4. Masuk ke server dari laptop:
+   - AMI: **Ubuntu Server 24.04 LTS**
+   - Instance type: **t3.small** (2 GB RAM, cukup untuk aaPanel + Nginx + PHP)
+   - Key pair: **Create new key pair** → `akp-deploy`, tipe **ED25519**, format **.pem** → simpan baik-baik
+   - Security group baru:
+     - **SSH 22**: *Anywhere* (dibutuhkan GitHub Actions; login hanya bisa dengan file `.pem`)
+     - **HTTP 80** & **HTTPS 443**: *Anywhere*
+   - Storage: **30 GB gp3**
+3. **Elastic IP**: EC2 → Elastic IPs → *Allocate* → *Associate* ke instance. Catat IP-nya, mis. `13.250.10.20`.
+4. Masuk dari laptop:
    ```bash
    chmod 400 akp-deploy.pem
    ssh -i akp-deploy.pem ubuntu@13.250.10.20
    ```
-5. Pasang Docker (di server):
-   ```bash
-   curl -fsSL https://get.docker.com | sudo sh
-   sudo usermod -aG docker ubuntu
-   exit        # keluar lalu ssh lagi agar grup docker aktif
-   ```
-6. Siapkan folder aplikasi & file rahasia (di server):
-   ```bash
-   sudo mkdir -p /opt/ayam-kremes-panjer && sudo chown ubuntu:ubuntu /opt/ayam-kremes-panjer
-   cd /opt/ayam-kremes-panjer
-   nano .env
-   ```
-   Isi dengan isi `deploy/.env.production.example`, lalu ubah:
-   - `APP_IMAGE=ghcr.io/USERNAME/ayam-kremes-panjer` (huruf kecil semua)
-   - `DOMAIN=ayamkremespanjer.com` dan `APP_URL=https://ayamkremespanjer.com`
-   - `APP_KEY=`: isi dengan hasil perintah ini (jalankan di server):
-     ```bash
-     echo "base64:$(openssl rand -base64 32)"
-     ```
-   - `AI_API_KEY=`: kunci AI kamu
 
-   Simpan (`Ctrl+O`, Enter, `Ctrl+X`), lalu amankan: `chmod 600 .env`.
+## Langkah 3: Pasang aaPanel
 
-## Langkah 5: Arahkan domain ke server
+Di server (sebagai root):
 
-Di pengelola DNS domain (Cloudflare/Niagahoster/dll.), buat:
+```bash
+sudo -i
+URL=https://www.aapanel.com/script/install_7.0_en.sh && if [ -f /usr/bin/curl ];then curl -ksSO "$URL" ;else wget --no-check-certificate -O install_7.0_en.sh "$URL";fi;bash install_7.0_en.sh aapanel
+```
+
+- Jawab `y` saat ditanya memasang ke `/www`.
+- Di akhir muncul **alamat panel** (mis. `https://13.250.10.20:12345/abcd1234`), **username**, dan **password**. Simpan.
+- **Buka port panel** di AWS: Security group → *Edit inbound rules* → *Add rule* → Custom TCP, port panel (mis. `12345`), Source **My IP**.
+
+Buka alamat panel di browser, login, lalu:
+
+1. Saat diminta memilih paket: pilih **LNMP** → **Nginx** (versi stabil terbaru) + **PHP 8.4**. **MySQL tidak perlu**. Klik *One-click install* dan tunggu sampai selesai.
+2. **App Store → Installed → PHP-8.4 → Setting**:
+   - **Install extensions**: pasang **fileinfo** dan **opcache**.
+   - **Disabled functions**: hapus **`putenv`**, **`proc_open`**, dan **`proc_get_status`** dari daftar (dibutuhkan Laravel).
+3. Demi keamanan: **Settings** → aktifkan **Google Authenticator (2FA)** untuk login panel.
+
+## Langkah 4: Arahkan domain ke server
+
+Di pengelola DNS domain (Cloudflare/Niagahoster/dll.):
 
 | Tipe | Nama | Isi |
 |---|---|---|
 | A | `@` | Elastic IP (mis. `13.250.10.20`) |
 | A | `www` | Elastic IP yang sama |
 
-Jika memakai Cloudflare, set **DNS only** (awan abu-abu) dulu agar Caddy bisa membuat sertifikat. Tunggu sampai `ping ayamkremespanjer.com` menunjuk ke IP tadi.
+Jika memakai Cloudflare, set **DNS only** (awan abu-abu) dulu agar sertifikat SSL bisa dibuat.
 
-## Langkah 6: Hubungkan GitHub Actions ke server
+## Langkah 5: Buat situs di aaPanel
 
-1. Buat token untuk server menarik image (repo private):
-   GitHub → **Settings (akun) → Developer settings → Personal access tokens → Tokens (classic) → Generate new token** → centang **`read:packages`** saja → beri masa berlaku → salin token.
-2. Di repo GitHub → **Settings → Environments → New environment** → nama **`production`**. Lalu tambahkan **Environment secrets**:
+1. **Website → Add site**:
+   - Domain: `ayamkremespanjer.com` dan `www.ayamkremespanjer.com` (satu per baris)
+   - Root directory: `/www/wwwroot/ayamkremespanjer.com`
+   - PHP version: **PHP-84**
+   - Database: **No**; FTP: **No**
+2. Klik nama situs → **Site directory**:
+   - **Matikan** *Anti-XSS attack (open_basedir)* (kode rilis berada di subfolder bertautan symlink).
+3. **URL rewrite** → pilih **laravel5** → *Save*. Isinya:
+   ```nginx
+   location / {
+       try_files $uri $uri/ /index.php?$query_string;
+   }
+   ```
+4. **Config file** → cari baris `root /www/wwwroot/ayamkremespanjer.com;` lalu ubah menjadi:
+   ```nginx
+   root /www/wwwroot/ayamkremespanjer.com/current/public;
+   ```
+   *Save*. (Folder `current` dibuat otomatis saat deploy pertama.)
+5. **SSL → Let's Encrypt** → centang kedua domain → *Apply* → aktifkan **Force HTTPS**. Jika gagal, tunggu DNS (Langkah 4) aktif lalu ulangi.
+
+## Langkah 6: Siapkan folder & file rahasia di server
+
+Di server (SSH sebagai `ubuntu`):
+
+```bash
+APP=/www/wwwroot/ayamkremespanjer.com
+sudo mkdir -p $APP/releases $APP/shared/storage
+sudo nano $APP/shared/.env
+```
+
+Isi dengan isi file `deploy/.env.production.example` dari repo, lalu ubah:
+
+- `APP_URL=https://ayamkremespanjer.com`
+- `APP_KEY=`: isi dengan hasil perintah berikut (jalankan di server):
+  ```bash
+  echo "base64:$(openssl rand -base64 32)"
+  ```
+- `AI_API_KEY=`: kunci AI kamu
+
+Simpan (`Ctrl+O`, Enter, `Ctrl+X`). Izin file diatur otomatis saat deploy.
+
+## Langkah 7: Hubungkan GitHub Actions ke server
+
+Repo GitHub → **Settings → Environments → New environment** → nama **`production`**.
+
+**Environment secrets:**
 
 | Secret | Isi |
 |---|---|
-| `EC2_HOST` | Elastic IP (mis. `13.250.10.20`) |
-| `EC2_USER` | `ubuntu` |
-| `EC2_SSH_KEY` | seluruh isi file `akp-deploy.pem` (termasuk baris BEGIN/END) |
-| `GHCR_READ_TOKEN` | token `read:packages` dari langkah 6.1 |
+| `SSH_HOST` | Elastic IP (mis. `13.250.10.20`) |
+| `SSH_USER` | `ubuntu` |
+| `SSH_KEY` | seluruh isi file `akp-deploy.pem` (termasuk baris `-----BEGIN…` dan `-----END…`) |
 
-> Agar GitHub Actions bisa SSH, Security Group port 22 harus mengizinkan IP GitHub. Pilihan paling sederhana: ubah aturan SSH menjadi **Anywhere (0.0.0.0/0)**. Server tetap aman karena hanya bisa dimasuki dengan file kunci `.pem`, bukan password.
+**Environment variables:**
 
-## Langkah 7: Deploy pertama
+| Variable | Isi | Wajib? |
+|---|---|---|
+| `DOMAIN` | `ayamkremespanjer.com` | Ya (untuk cek kesehatan) |
+| `APP_DIR` | `/www/wwwroot/ayamkremespanjer.com` | Hanya jika berbeda |
+| `PHP_BIN` | `/www/server/php/84/bin/php` | Hanya jika memakai PHP lain (mis. `.../83/bin/php`) |
+| `PHP_FPM_RELOAD` | `/etc/init.d/php-fpm-84 reload` | Hanya jika memakai PHP lain |
 
-Repo GitHub → **Actions → Build & Deploy → Run workflow** (atau `git push` apa saja ke `main`).
+## Langkah 8: Deploy pertama
 
-Setelah hijau ✅, buka **https://ayamkremespanjer.com**. Sertifikat HTTPS dibuat otomatis pada kunjungan pertama (±10–30 detik).
+Repo GitHub → **Actions → Build & Deploy (aaPanel) → Run workflow**.
+
+Setelah hijau ✅, buka **https://ayamkremespanjer.com**. Cek: menu & foto, peta cabang, chat KremesBot.
+
+Di server, strukturnya menjadi:
+
+```
+/www/wwwroot/ayamkremespanjer.com/
+├── current -> releases/20261211-a1b2c3d   ← yang sedang aktif
+├── releases/                               ← 5 rilis terakhir
+└── shared/
+    ├── .env                                ← rahasia (tidak pernah di GitHub)
+    └── storage/                            ← session, cache, log
+```
 
 ## Sehari-hari: memperbarui website
 
@@ -132,36 +182,38 @@ Ubah file (mis. menu di `resources/data/kremes.json`, foto di `public/images/`),
 git add -A && git commit -m "Update menu" && git push
 ```
 
-±3–5 menit kemudian website sudah terbarui. Cache data otomatis dibersihkan di setiap deploy.
+±2–4 menit kemudian website sudah terbarui. Cache data menu otomatis dibersihkan di setiap deploy.
 
-## Perintah berguna (di server, folder `/opt/ayam-kremes-panjer`)
+**Mengubah pengaturan** (mis. AI key): edit `shared/.env` di server, lalu jalankan ulang workflow (Actions → *Run workflow*) agar cache konfigurasi diperbarui.
 
-```bash
-docker compose ps                     # status
-docker compose logs -f app            # log aplikasi (Ctrl+C untuk keluar)
-docker compose logs -f caddy          # log HTTPS / sertifikat
-docker compose restart app            # restart aplikasi
-nano .env && docker compose up -d     # ubah pengaturan (mis. AI key) lalu terapkan
-```
-
-**Rollback** ke versi sebelumnya: di GitHub → Actions → pilih run lama yang sukses → **Re-run all jobs**. Atau di server:
-`APP_TAG=<commit-sha-lama> docker compose up -d`.
+**Rollback** ke versi sebelumnya:
+- GitHub → Actions → pilih run lama yang sukses → **Re-run all jobs**, atau
+- Manual di server:
+  ```bash
+  cd /www/wwwroot/ayamkremespanjer.com
+  ls -1t releases/                           # lihat daftar rilis
+  sudo ln -sfn $PWD/releases/<rilis-lama> current && sudo /etc/init.d/php-fpm-84 reload
+  ```
 
 ## Troubleshooting
 
 | Gejala | Penyebab & solusi |
 |---|---|
-| Job *deploy* gagal `ssh: handshake failed / i/o timeout` | Secret `EC2_HOST`/`EC2_SSH_KEY` salah, atau Security Group port 22 tidak mengizinkan GitHub. |
-| `denied` saat `docker compose pull` | `GHCR_READ_TOKEN` salah/kedaluwarsa, atau `APP_IMAGE` di `.env` tidak sama dengan nama repo (huruf kecil). |
-| Container app langsung mati, log: `APP_KEY belum diisi` | Isi `APP_KEY` di `.env` server (langkah 4.6). |
-| HTTPS gagal / *certificate* error | DNS belum mengarah ke Elastic IP, port 80/443 belum dibuka, atau Cloudflare masih *proxied*. Cek `docker compose logs caddy`. |
-| Tampilan tanpa gaya / aset `http://` diblokir | Pastikan `APP_URL` memakai `https://` dan `bootstrap/app.php` berisi `trustProxies(at: "*")` (otomatis oleh `init-project.sh`). |
-| Chat menjawab "data lokal" saja | `AI_API_KEY` kosong/salah, atau kuota AI habis. Cek `docker compose logs app | grep KremesBot`. |
-| Menu tidak berubah setelah deploy | Pastikan perubahan sudah di-push; cache dibersihkan otomatis saat container start. |
+| Langkah "Siapkan SSH"/"Kirim" gagal: `Permission denied` atau `timed out` | `SSH_KEY`/`SSH_HOST`/`SSH_USER` salah, atau Security Group port 22 tidak *Anywhere*. |
+| `PHP tidak ditemukan di /www/server/php/84/bin/php` | PHP 8.4 belum terpasang di aaPanel, atau atur variable `PHP_BIN` & `PHP_FPM_RELOAD` sesuai versi. |
+| `Belum ada .../shared/.env` | Kerjakan Langkah 6. |
+| `Call to undefined function putenv()` / `proc_open` | Hapus fungsi itu dari *Disabled functions* PHP 8.4 (Langkah 3.2), lalu jalankan ulang workflow. |
+| `Cek kesehatan gagal → kembali ke rilis sebelumnya` | Rilis baru error; situs tetap memakai versi lama. Lihat log di `shared/storage/logs/` dan `/www/wwwlogs/ayamkremespanjer.com.error.log`. |
+| Error 404 di semua halaman selain beranda | *URL rewrite* belum diset ke **laravel5** (Langkah 5.3). |
+| Halaman "403/404" padahal deploy sukses | Baris `root` di *Config file* belum diubah ke `.../current/public` (Langkah 5.4). |
+| `open_basedir restriction in effect` | Matikan *Anti-XSS attack (open_basedir)* (Langkah 5.2). |
+| Tampilan tanpa gaya / aset `http://` diblokir | Pastikan `APP_URL` di `shared/.env` memakai `https://`, lalu jalankan ulang workflow. |
+| Chat hanya menjawab dari "data lokal" | `AI_API_KEY` kosong/salah atau kuota AI habis. Cek `shared/storage/logs/` (cari "KremesBot"). |
 
 ## Keamanan & biaya
 
-- File rahasia hanya di server (`/opt/ayam-kremes-panjer/.env`) dan GitHub Secrets, **tidak** di repo atau image.
-- Ganti API key AI yang pernah dibagikan lewat chat, lalu perbarui `.env` di server.
-- Aktifkan **AWS Budgets** (Billing → Budgets) dengan peringatan email agar biaya terpantau. Biaya utama: EC2 t3.small + Elastic IP + storage 20 GB; cek perkiraannya di AWS Pricing Calculator untuk region yang dipilih.
-- Backup sederhana: EC2 → Volumes → **Create snapshot** sebelum perubahan besar. Kode & data menu sudah aman di GitHub.
+- Rahasia hanya ada di `shared/.env` di server dan GitHub Secrets, **tidak** di repo.
+- Port panel aaPanel hanya untuk **My IP**, dan aktifkan 2FA. Jika IP rumah/kantor berubah, perbarui aturan Security Group.
+- Ganti API key AI yang pernah dibagikan lewat chat, lalu perbarui `shared/.env` dan jalankan ulang workflow.
+- Aktifkan **AWS Budgets** (Billing → Budgets) dengan peringatan email. Biaya utama: EC2 t3.small + Elastic IP + storage 30 GB; cek perkiraannya di AWS Pricing Calculator untuk region yang dipilih.
+- Backup: EC2 → Volumes → **Create snapshot** sebelum perubahan besar. Kode & data menu sudah aman di GitHub.

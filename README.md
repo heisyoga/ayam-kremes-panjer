@@ -7,7 +7,7 @@ Landing page resmi Ayam Kremes Panjer: menu, lima cabang di Bali, pemesanan lewa
 ![Laravel 13](https://img.shields.io/badge/Laravel-13-FF2D20?logo=laravel&logoColor=white)
 ![PHP 8.3+](https://img.shields.io/badge/PHP-8.3%2B-777BB4?logo=php&logoColor=white)
 ![Tailwind CSS 4](https://img.shields.io/badge/Tailwind_CSS-4-06B6D4?logo=tailwindcss&logoColor=white)
-![Docker](https://img.shields.io/badge/Docker-ready-2496ED?logo=docker&logoColor=white)
+![Deploy AWS EC2](https://img.shields.io/badge/Deploy-AWS_EC2-FF9900?logo=amazonwebservices&logoColor=white)
 
 ---
 
@@ -23,7 +23,7 @@ Website ini tidak memakai database. Semua konten berasal dari satu file, `resour
 | **Cabang** | 5 cabang dengan jam buka (WITA) dan status buka/tutup otomatis. |
 | **Pemesanan** | Tautan GrabFood & GoFood per cabang, ditambah simulasi keranjang untuk estimasi harga. |
 | **KremesBot** | Chat AI dengan guardrail, otomatis menjawab dari data lokal jika AI tidak tersedia. |
-| **Deploy** | Image Docker dibangun di GitHub Actions dan dikirim ke AWS EC2 setiap push ke `main`. |
+| **Deploy** | GitHub Actions membangun aset dan mengirim rilis ke server AWS EC2 (aaPanel) setiap push ke `main`. |
 
 ---
 
@@ -33,7 +33,6 @@ Website ini tidak memakai database. Semua konten berasal dari satu file, `resour
 
 - PHP 8.3 atau lebih baru, beserta Composer
 - Node.js 22 atau lebih baru, beserta npm
-- Docker Desktop (opsional, untuk menjalankan image produksi)
 
 ### Menjalankan secara lokal
 
@@ -55,14 +54,6 @@ Jalankan dua proses berikut di terminal terpisah, lalu buka http://localhost:800
 npm run dev           # terminal 1: aset Vite dengan hot reload
 php artisan serve     # terminal 2: server aplikasi
 ```
-
-### Menjalankan dengan Docker
-
-```bash
-docker compose up --build
-```
-
-Buka http://localhost:8080. Perintah ini menjalankan image yang sama dengan produksi: Nginx dan PHP-FPM 8.4, dengan aset yang sudah di-build.
 
 ---
 
@@ -132,6 +123,8 @@ KremesBot terhubung ke endpoint yang kompatibel dengan OpenAI. Semua pengaturan 
 | `AI_MODEL_NAME` | Model utama. |
 | `AI_FALLBACK_MODEL` | Model cadangan jika model utama gagal (opsional). |
 | `AI_GLOBAL_PER_MINUTE` | Batas permintaan per menit untuk seluruh situs. |
+| `AI_PER_VISITOR_PER_MINUTE` | Batas permintaan per menit per pengunjung (sesi browser). |
+| `AI_PER_IP_PER_MINUTE` | Batas permintaan per menit per alamat IP (longgar, untuk Wi-Fi bersama). |
 
 Setelah mengubah nilai di atas, jalankan `php artisan config:clear`.
 
@@ -144,7 +137,7 @@ System prompt dibangun dari `kremes.json` pada setiap permintaan, berisi info to
 - **Keamanan** — Menolak upaya mengabaikan aturan, berganti persona, atau membocorkan prompt. Tidak menerima pesanan maupun data pribadi.
 - **Input** — Pesan `system` dari klien dibuang, karakter kontrol dibersihkan, maksimal 1.000 karakter per pesan dan 12 pesan riwayat.
 - **Output** — Blok `<think>` dibuang, tautan di luar domain resmi dihapus, dan panjang jawaban dibatasi.
-- **Rate limit** — 20 permintaan per menit per IP, ditambah batas global 30 per menit.
+- **Rate limit** — 20 permintaan per menit per pengunjung (sesi browser), 60 per menit per IP, dan batas global 30 per menit.
 
 > [!NOTE]
 > Jika AI tidak dikonfigurasi, melewati batas, atau gagal, KremesBot otomatis menjawab dari data lokal.
@@ -184,19 +177,22 @@ Animasi dibangun dengan [Motion](https://motion.dev) (`animate`, `inView`, `scro
 #### Arsitektur
 
 ```
-git push ──▶ GitHub Actions ──build──▶ GHCR
-                    └──SSH──▶ AWS EC2: docker compose pull && up
-                              Caddy (HTTPS otomatis) ──▶ Nginx + PHP-FPM
+git push ──▶ GitHub Actions: composer install + npm run build
+                    └──SSH──▶ AWS EC2 (aaPanel)
+                              releases/<waktu>-<commit>  →  symlink "current"
+                              →  reload PHP-FPM  →  cek /up  →  rollback bila gagal
+              Pengunjung ──▶ Nginx aaPanel (SSL) ──▶ PHP 8.4 ──▶ current/public
 ```
+
+Setiap rilis disiapkan di folder terpisah lalu diaktifkan sekaligus, sehingga tidak ada downtime. Server tidak membutuhkan Composer maupun Node, karena semua dibangun di GitHub Actions.
 
 | File | Fungsi |
 | --- | --- |
-| `Dockerfile` | Image produksi multi-stage: dependensi Composer, build aset Vite, lalu runtime Nginx + PHP-FPM 8.4 di port 8080 dengan health check `/up`. |
-| `docker/` | Konfigurasi Nginx, PHP, supervisord, dan `entrypoint.sh`. |
-| `deploy/` | Compose dan Caddyfile untuk server, serta contoh `.env` produksi. |
-| `.github/workflows/deploy.yml` | Build image ke GHCR, lalu deploy ke EC2 melalui SSH. |
+| `.github/workflows/deploy.yml` | Install dependensi produksi, build aset Vite, lalu kirim paket rilis ke server lewat SSH. |
+| `deploy/aapanel-deploy.sh` | Dijalankan di server: ekstrak rilis, cache Laravel, aktifkan symlink `current`, reload PHP-FPM, cek kesehatan, dan rollback bila perlu. |
+| `deploy/.env.production.example` | Contoh `.env` produksi untuk `shared/.env` di server. |
 
-Panduan lengkap langkah demi langkah, mulai dari menyiapkan EC2 hingga rollback, tersedia di **[DEPLOY.md](DEPLOY.md)**.
+Panduan lengkap langkah demi langkah, mulai dari menyiapkan EC2 dan aaPanel hingga rollback, tersedia di **[DEPLOY.md](DEPLOY.md)**.
 
 ---
 
@@ -225,5 +221,5 @@ Panduan lengkap langkah demi langkah, mulai dari menyiapkan EC2 hingga rollback,
 
 ## Lihat juga
 
-- [DEPLOY.md](DEPLOY.md) — Panduan deploy ke AWS melalui GitHub Actions dan Docker.
+- [DEPLOY.md](DEPLOY.md) — Panduan deploy ke AWS EC2 (aaPanel) melalui GitHub Actions.
 - [README.en.md](README.en.md) — English version of this document.
